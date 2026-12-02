@@ -69,17 +69,19 @@ python verify_output.py spec.json out.docx out.pptx out.hwpx
 ### 4단계. 결과를 확인한다
 
 `verify_output.py`가 통과한 항목을 사용자에게 보여준다.
-HWPX는 한글(Hancom Office)이 설치된 환경이 아니면 실제 렌더링을 확인할 수 없다.
-이 경우 **구조 검증만 했다는 사실을 반드시 사용자에게 알린다.**
+HWPX는 공식 XSD 스키마 검증까지 자동으로 돌아가지만, 한글(Hancom Office)이 없으면
+실제 렌더링은 확인할 수 없다. 이 경우 **스키마 검증까지만 했다는 사실을 사용자에게 알린다.**
 `references/hwpx-notes.md`의 한계 항목을 참고한다.
 
 ## 의존성
 
 ```bash
-python -m pip install python-docx python-pptx lxml
+python -m pip install python-docx python-pptx python-hwpx lxml
 ```
 
-HWPX는 외부 라이브러리 없이 ZIP + XML을 직접 조립한다.
+HWPX는 `python-hwpx`를 쓴다. 한컴 검증 템플릿에서 시작하고 공식 OWPML XSD를 번들로
+포함하므로 `doc.validate()`로 스키마 검증이 가능하다. 한글 설치는 필요 없다.
+**직접 ZIP+XML을 조립하지 말 것** — 이유는 `references/hwpx-notes.md` 참고.
 
 ## 무엇을 하지 말아야 하는가
 
@@ -99,7 +101,7 @@ HWPX는 외부 라이브러리 없이 ZIP + XML을 직접 조립한다.
 | `scripts/common.py` | 규칙 상수, 사양 검증, 대비 계산 |
 | `scripts/build_docx.py` | Word 생성 (필드 기반 페이지 번호, 외부 하이퍼링크) |
 | `scripts/build_pptx.py` | PowerPoint 생성 (slidenum 필드, 출처 주석) |
-| `scripts/build_hwpx.py` | 한글 생성 (OWPML 패키지 직접 조립) |
+| `scripts/build_hwpx.py` | 한글 생성 (python-hwpx, 공식 XSD 검증) |
 | `scripts/verify_output.py` | 산출물 열어 규칙 준수 검증 |
 | `scripts/build_all.py` | 세 형식 생성 + 검증 일괄 실행 |
 | `examples/` | 실제 작성 예시 |

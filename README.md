@@ -27,7 +27,7 @@ scripts/verify_output.py  ── 생성된 파일을 열어 규칙 준수 재확
 ## 빠른 시작
 
 ```bash
-python -m pip install python-docx python-pptx lxml
+python -m pip install python-docx python-pptx python-hwpx lxml
 
 cd scripts
 python build_all.py ../examples/ai-coding-agents-2026.json ../output/report
@@ -43,7 +43,7 @@ python build_all.py ../examples/ai-coding-agents-2026.json ../output/report
       PPTX 41870 bytes
       HWPX 13237 bytes
 [3/3] 산출물 검증
-결과: 통과 77 / 실패 0
+결과: 통과 78 / 실패 0
 ```
 
 ## 규칙 요약
@@ -64,17 +64,22 @@ python build_all.py ../examples/ai-coding-agents-2026.json ../output/report
 
 ## 검증 범위
 
-`verify_output.py`는 생성된 파일을 실제로 열어 77개 항목을 확인한다.
+`verify_output.py`는 생성된 파일을 실제로 열어 78개 항목을 확인한다.
 
 - DOCX: 외부 하이퍼링크 관계, `PAGE`/`NUMPAGES` 필드, 윗첨자 인용, 섹션 분리, 표 머리행 음영과 `tblHeader`, 팔레트·글꼴 화이트리스트, 양쪽 정렬 미사용
 - PPTX: 슬라이드 수, `slidenum` 필드(표지 제외), 18pt 하한, 하이퍼링크, 그림자 부재, 팔레트
-- HWPX: ZIP 첫 항목이 무압축 `mimetype`, 필수 구성 파일, 전체 XML well-formedness, `itemCnt` 일치, `charPrIDRef`/`paraPrIDRef`/`borderFillIDRef` 참조 무결성, HYPERLINK 필드 begin/end 짝, 쪽번호 autoNum
+- HWPX: **공식 OWPML XSD 스키마 검증(오류 0건)**, ZIP 첫 항목이 무압축 `mimetype`, 필수 구성 파일, 전체 XML well-formedness, 쪽번호 `PAGE`+`TOTAL_PAGE` autoNum과 위치, 표지 번호 숨김, HYPERLINK 필드 begin/end 짝과 URL 10건, 인용 윗첨자 charPr, id 참조 무결성, 표 `repeatHeader`/`header`/캡션 위치
 
 ### 확인하지 못한 것
 
-- **HWPX의 한글(Hancom Office) 실제 렌더링.** 작업 환경에 한글이 없어 구조 검증만 수행했다.
-- OWPML(KS X 6101) XSD 스키마 대조 검증. 공개 XSD를 확보하지 못했다.
-- HWPX 표 셀 단위 숫자 우측 정렬은 미구현(좌측 정렬로 단순화). DOCX·PPTX에는 적용됨.
+- **표 머리행 글자색과 전체 레이아웃의 육안 확인.** 작업 환경에 한글(Hancom Office)이 없어
+  스키마 검증까지만 수행했다. 셀 기본 글자색이 우선할 가능성이 남아 있다.
+
+처음에는 HWPX 패키지를 직접 조립했는데, ZIP·XML 검사를 전부 통과했음에도
+한글에서 열리지 않았다. 원인은 `hh:charPr` 자식 요소 순서가 OWPML 스키마의
+`xs:sequence`를 어긴 것이었다. **ZIP 구조와 XML well-formedness 검사로는 잡히지 않는
+종류의 오류다.** 그래서 지금은 한컴 검증 템플릿에서 시작하는 `python-hwpx`를 쓰고,
+공식 XSD 스키마 검증을 검증기의 1순위 항목으로 돌린다.
 
 자세한 내용은 [`references/hwpx-notes.md`](references/hwpx-notes.md).
 

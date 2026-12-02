@@ -1,77 +1,92 @@
-# HWPX(OWPML) 구현 메모와 검증 한계
+# HWPX(OWPML) 구현 메모
 
-DOCX·PPTX는 `python-docx`/`python-pptx`가 있지만 HWPX는 널리 쓰이는 생성 라이브러리가 없어
-`scripts/build_hwpx.py`가 ZIP + XML 패키지를 직접 조립한다. 구현 중 확인한 제약을 남긴다.
+## 결론부터
 
-## 패키지 구조
+**HWPX 패키지를 직접 조립하지 말고 [`python-hwpx`](https://pypi.org/project/python-hwpx/)를 쓴다.**
+이 라이브러리는 한컴이 만든 검증된 빈 문서(`hwpx/data/Skeleton.hwpx`)에서 시작하고,
+공식 OWPML XSD(`hwpx/tools/_schemas/`)를 번들로 포함해 `doc.validate()`로 스키마 검증을 돌릴 수 있다.
+순수 파이썬이라 한글(Hancom Office) 설치가 필요 없다.
 
-```
-mimetype                    <- ZIP 첫 항목, 무압축(ZIP_STORED), "application/hwp+zip"
-version.xml
-settings.xml
-META-INF/container.xml      <- rootfile = Contents/content.hpf
-META-INF/manifest.xml
-Contents/content.hpf        <- OPF 형식 매니페스트 + 메타데이터
-Contents/header.xml         <- 글꼴/글자모양/문단모양/테두리채움/스타일
-Contents/section0.xml       <- 본문
+```bash
+python -m pip install python-hwpx
 ```
 
-## 반드시 지켜야 하는 제약
+## 실패한 1차 시도에서 배운 것
 
-1. **`mimetype`이 ZIP의 첫 항목이고 무압축이어야 한다.** `zipfile.ZipInfo`로 항목을 직접
-   만들고 `compress_type=ZIP_STORED`를 지정한다. 순서가 어긋나면 한글이 파일을 인식하지 못한다.
+처음에는 ZIP + XML을 손으로 조립했다. 자체 검증은 전부 통과했다.
 
-2. **`section0.xml` 첫 문단의 첫 `hp:run`이 `hp:secPr`을 담아야 한다.** 머리말/꼬리말
-   컨트롤도 같은 run에 들어간다. 별도 요소로 분리하면 열리지 않는다.
+- `mimetype`이 ZIP 첫 항목이고 무압축(`ZIP_STORED`)
+- 모든 XML이 well-formed
+- `header.xml`의 `itemCnt`가 실제 자식 수와 일치
+- `charPrIDRef` / `paraPrIDRef` / `borderFillIDRef` 참조 무결성
+- 하이퍼링크 `fieldBegin`/`fieldEnd` 짝
 
-3. **`header.xml`의 `itemCnt`가 실제 자식 수와 정확히 일치해야 한다.**
-   `fontfaces`, `borderFills`, `charProperties`, `paraProperties`, `styles` 전부.
-   `verify_output.py`가 이 항목을 검사한다.
+**그런데 한글에서 열리지 않았다.**
 
-4. **`fontface`는 언어별로 7개(HANGUL, LATIN, HANJA, JAPANESE, OTHER, SYMBOL, USER)를
-   모두 선언한다.** `charPr`의 `fontRef`는 언어별 속성으로 각 글꼴 id를 가리킨다.
+원인은 `hh:charPr` 등의 **자식 요소 순서**가 OWPML 스키마의 `xs:sequence`를 어긴 것이었다.
+스키마는 순서를 강제하는데(`bold` → `italic` → `underline` → `strikeout` → `outline` →
+`shadow` → `emboss` → `engrave` → `supscript` → `subscript`), 조립 코드는 이 순서를 지키지 않았다.
 
-5. **단위.** `HWPUNIT`은 1pt = 100, 1inch = 7200. A4는 59528 × 84188.
+### 교훈
 
-6. **`borderFill` id는 1부터 시작한다.** `charPr`/`paraPr`은 0부터다. `borderFillIDRef="1"`을
-   "테두리 없음"으로 쓰는 관례를 따랐다.
+**ZIP 구조 검사와 XML well-formedness 검사로는 이 종류의 오류가 잡히지 않는다.**
+둘 다 통과해도 스키마 위반이면 한글은 "손상되었습니다"로 거부한다.
+`verify_output.py`가 77개 항목을 통과시켰는데도 파일이 열리지 않았던 이유다.
 
-## 규칙 구현 방식
+그래서 현재 검증기는 **공식 XSD 스키마 검증을 1순위 항목으로 돌린다.**
+자체 규칙 검사는 그 다음이다.
 
-| 규칙 | HWPX 구현 |
+## 현재 구현 (`scripts/build_hwpx.py`)
+
+| 규칙 | 구현 |
 |---|---|
-| R1-2 클릭 가능한 링크 | `hp:fieldBegin type="HYPERLINK"` + `hp:stringParam name="Command"` 에 `URL;1`, 이후 `hp:fieldEnd beginIDRef` 로 닫음 |
-| R1-1 인용 윗첨자 | 별도 `charPr`(id 5)에 `hh:supscript` |
-| R3-3 쪽번호 | 꼬리말 문단에 `hp:autoNum numType="PAGE"` + `TOTAL_PAGE` |
-| R3-4 표지 번호 제외 | `hp:visibility hideFirstPageNum="1"`, `hideFirstFooter="1"` |
-| R6 표 머리행 | `hp:tc header="1" borderFillIDRef="2"`(Primary 채움), `hp:tbl repeatHeader="1"` |
-| R6 교대행 | 홀수/짝수 행에 borderFill 3(Surface) / 4(Rule) 교대 적용 |
+| R1-2 클릭 가능한 링크 | `doc.add_hyperlink(url, 제목, paragraph=p, char_pr_id_ref=링크스타일)` |
+| R1-1 인용 윗첨자 | `doc.styles.ensure_run(script="sup", size=..., color=...)` 로 별도 charPr 생성 후 `p.add_run()` 으로 혼합 |
+| R3-3 쪽번호 `N / 전체` | `doc.page.set_page_number(format="page/total", position="BOTTOM_CENTER")` |
+| R3-4 표지 번호 제외 | `doc.page.set_visibility(hide_first_page_num=True, hide_first_footer=True)` |
+| R4 용지·여백 | `doc.page.setup(paper_size="A4", margin_*_mm=...)` |
+| R4 정렬·줄간격·들여쓰기 | `doc.styles.apply_paragraph_format(paragraphs=[p], alignment="LEFT", ...)` |
+| R5 색상 | `ensure_run(color="#1F4E79")` — `#RRGGBB` 형식 |
+| R6 표 | `doc.add_table()` + `set_cell_shading()` + `set_caption(side="TOP")` + `set_column_widths()` |
+| R6 반복 머리행 | 전용 API가 없어 `tbl.element.set("repeatHeader", "1")` 와 머리행 셀 `header="1"` 를 직접 설정 |
 
-## 검증 한계 (반드시 사용자에게 알릴 것)
+### 직접 손대야 했던 두 곳
 
-이 저장소의 검증은 **구조 검증**이다. 다음을 확인했다.
+1. **`repeatHeader`** — 라이브러리 기본값이 `"0"`이고 설정 API가 없다. `tbl.element`에 직접 쓴다.
+2. **`hp:visibility` 불리언 표기** — 라이브러리가 `hideFirstPageNum="true"`로 쓰는데
+   같은 요소의 다른 속성은 `"0"`이다. 스키마상 둘 다 유효하지만(`xs:boolean`)
+   한컴 산출물은 `1`/`0`을 쓰므로 `_normalize_booleans()`로 통일한다.
 
-- ZIP 항목 순서와 압축 방식
-- 모든 XML의 well-formedness
-- `itemCnt` 일치
-- `charPrIDRef` / `paraPrIDRef` / `borderFillIDRef` 참조 무결성 (정의되지 않은 id 참조 없음)
-- 하이퍼링크 필드의 begin/end 짝과 URL 포함 여부
-- 꼬리말 쪽번호 컨트롤 존재
+## API 버전 주의
 
-다음은 **확인하지 못했다.**
+`python-hwpx` 6.0에서 다수 메서드가 이동했다. 6.x에서는 아래를 쓴다.
 
-- **한글(Hancom Office)에서의 실제 렌더링.** 작업 환경에 한글이 설치되어 있지 않았다.
-  파일이 열리는지, 레이아웃이 의도대로 나오는지 육안 확인이 되지 않은 상태다.
-- **OWPML 스키마(KS X 6101) 대조 검증.** 공개된 XSD를 확보하지 못해 스키마 검증을 돌리지 못했다.
-  구조는 커뮤니티 문서와 도구 README를 근거로 구성했다.
-- **하이퍼링크 `Command` 문자열 형식.** `URL;1` 형태를 사용했으나 한글 버전에 따라
-  파라미터 해석이 다를 수 있다. 링크가 동작하지 않으면 이 부분을 먼저 점검한다.
-- **표 셀 단위 정렬.** 숫자 우측 정렬(R6)은 DOCX·PPTX에는 적용했으나 HWPX에서는
-  셀별 `paraPr` 분기를 넣지 않고 좌측 정렬로 단순화했다. 알려진 미구현 항목이다.
+| 6.0 이전 (deprecated, 7.0에서 제거) | 6.x |
+|---|---|
+| `doc.set_page_setup()` | `doc.page.setup()` |
+| `doc.set_page_number()` | `doc.page.set_page_number()` |
+| `doc.ensure_run_style()` | `doc.styles.ensure_run()` |
+| `doc.set_paragraph_format()` | `doc.styles.apply_paragraph_format()` |
+| `doc.paragraph_properties` | `doc.styles.paragraph_properties` |
 
-## 더 견고하게 만들려면
+## 현재 검증 상태
 
-커뮤니티 문서 다수가 **빈 HWPX 파일을 한글에서 저장해 템플릿으로 쓰고, 그 `section0.xml`의
-문단만 교체하는 방식**을 권한다. 처음부터 패키지를 조립하는 지금 방식보다 호환성이 높다.
-한글이 설치된 환경이 생기면 `templates/blank.hwpx`를 추가하고 `build_hwpx.py`를
-템플릿 치환 방식으로 바꾸는 것을 권한다.
+`verify_output.py`가 확인하는 HWPX 항목:
+
+- **공식 OWPML XSD 스키마 검증** — `Contents/header.xml`, `Contents/section0.xml`, 오류 0건
+- `mimetype`이 ZIP 첫 항목 + 무압축 + 값 정확
+- 필수 구성 파일 존재, 전체 XML well-formedness
+- 쪽번호 `PAGE` + `TOTAL_PAGE` autoNum, 위치 `BOTTOM_CENTER`, 꼬리말 존재
+- 표지 쪽번호 숨김, 불리언 표기 통일
+- 출처 10건 URL 전부 HYPERLINK 필드에 포함, `fieldBegin`/`fieldEnd` 짝
+- 인용 윗첨자 charPr 정의
+- `charPrIDRef` / `paraPrIDRef` 참조 무결성
+- 표 3개의 `repeatHeader="1"`, 머리행 `header="1"`, 캡션 `side="TOP"`
+- 본문 텍스트에 제목·참고문헌·한계 절 포함, 이모지·느낌표 없음, 접근일자 10건
+
+### 남은 미구현
+
+- **표 셀 글자색.** 머리행 배경은 Primary로 칠하지만 글자를 흰색으로 바꾸는 것은
+  셀 문단의 run을 재조립해 적용한다. 일부 한글 버전에서 셀 기본 글자색이
+  우선할 가능성이 있어 육안 확인이 필요하다.
+- **본문 강조선.** H1 하단 Primary 선은 `apply_paragraph_format(bottom_border=True)`로 넣었다.

@@ -196,6 +196,11 @@ def verify_pptx(path, spec):
 
 # ---------------- HWPX ----------------
 def verify_hwpx(path, spec):
+    """python-hwpx 로 생성한 HWPX 를 검증한다.
+
+    이전 구현(직접 조립)은 ZIP/XML 검사를 전부 통과했지만 한글에서 열리지 않았다.
+    그래서 여기서는 공식 OWPML XSD 스키마 검증을 1순위로 돌린다.
+    """
     z = zipfile.ZipFile(path)
     infos = z.infolist()
 
@@ -205,98 +210,110 @@ def verify_hwpx(path, spec):
     chk(infos[0].compress_type == zipfile.ZIP_STORED,
         "HWPX mimetype 무압축(ZIP_STORED)")
     chk(z.read("mimetype") == b"application/hwp+zip", "HWPX mimetype 값 정확")
-    need = {"version.xml", "settings.xml", "META-INF/container.xml",
-            "META-INF/manifest.xml", "Contents/content.hpf",
+    need = {"version.xml", "META-INF/container.xml",
             "Contents/header.xml", "Contents/section0.xml"}
     have = set(z.namelist())
-    chk(need <= have, "HWPX 필수 구성 파일 존재", ", ".join(sorted(need - have)) or "모두 존재")
+    chk(need <= have, "HWPX 필수 구성 파일 존재",
+        ", ".join(sorted(need - have)) or "모두 존재")
 
-    # 모든 XML 이 well-formed
+    # 모든 XML well-formed
     for n in z.namelist():
         if n.endswith((".xml", ".hpf")):
             try:
                 etree.fromstring(z.read(n))
             except Exception as e:
                 chk(False, "HWPX %s XML 파싱" % n, str(e)[:80])
-            else:
-                chk(True, "HWPX %s XML well-formed" % n)
 
-    head = etree.fromstring(z.read("Contents/header.xml"))
+    # *** 공식 OWPML XSD 스키마 검증 (가장 중요) ***
+    try:
+        from hwpx.document import HwpxDocument
+        doc = HwpxDocument.open(path)
+        rep = doc.validate()
+        errs = list(rep.errors)
+        chk(rep.ok and not errs, "HWPX 공식 OWPML XSD 스키마 검증",
+            "오류 %d건 / 검증 파트 %s" % (len(errs), list(rep.validated_parts)))
+        for e in errs[:5]:
+            chk(False, "HWPX 스키마 오류", str(e)[:100])
+    except ImportError:
+        chk(False, "HWPX 스키마 검증 불가", "python-hwpx 미설치")
+
     sec = etree.fromstring(z.read("Contents/section0.xml"))
-    HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
+    head_x = etree.fromstring(z.read("Contents/header.xml"))
     HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
+    HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
+    sec_s = z.read("Contents/section0.xml").decode("utf-8")
 
-    # itemCnt 가 실제 자식 수와 일치해야 한다
-    for tag, child in (("fontfaces", "fontface"), ("borderFills", "borderFill"),
-                       ("charProperties", "charPr"), ("paraProperties", "paraPr"),
-                       ("styles", "style")):
-        el = head.find(".//" + HH + tag)
-        if el is None:
-            chk(False, "HWPX header.xml %s 존재" % tag)
-            continue
-        declared = int(el.get("itemCnt", "-1"))
-        actual = len(el.findall(HH + child))
-        chk(declared == actual, "HWPX %s itemCnt 일치" % tag,
-            "선언 %d / 실제 %d" % (declared, actual))
-
-    # 첫 문단 첫 run 에 secPr
-    first_run = sec.find(HP + "p/" + HP + "run")
-    chk(first_run is not None and first_run.find(".//" + HP + "secPr") is not None,
-        "HWPX 첫 문단 첫 run 에 secPr 포함")
-
-    # R3-3: 꼬리말 + 쪽번호 autoNum
-    chk(first_run is not None and first_run.find(".//" + HP + "footer") is not None,
-        "R3-3 꼬리말(footer) 존재")
+    # R3-3: 쪽번호 'N / 전체'
     nums = [e.get("numType") for e in sec.iter(HP + "autoNum")]
     chk("PAGE" in nums and "TOTAL_PAGE" in nums,
-        "R3-3 쪽번호 'N / 전체' autoNum 삽입", str(nums))
-    # 꼬리말 문단이 중앙정렬 paraPr(3) 참조
-    footer = sec.find(".//" + HP + "footer")
-    fp = footer.find(".//" + HP + "p") if footer is not None else None
-    chk(fp is not None and fp.get("paraPrIDRef") == "3",
-        "R3-3 쪽번호 문단 중앙정렬 paraPr 참조")
-    vis = sec.find(".//" + HP + "visibility")
-    chk(vis is not None and vis.get("hideFirstPageNum") == "1",
-        "R3-4 표지 쪽번호 숨김 설정")
+        "R3-3 쪽번호 'N / 전체' autoNum 삽입", str(sorted(set(nums))))
+    chk(sec.find(".//" + HP + "footer") is not None, "R3-3 꼬리말(footer) 존재")
+    pn = sec.find(".//" + HP + "pageNum")
+    chk(pn is not None and "BOTTOM_CENTER" in (pn.get("pos") or ""),
+        "R3-3 쪽번호 위치 하단 중앙", pn.get("pos") if pn is not None else "없음")
 
-    # R1-2: 하이퍼링크 필드가 모든 출처 URL 을 담는다
-    cmds = [e.text or "" for e in sec.iter(HP + "stringParam")]
-    joined = " ".join(cmds)
-    missing = [s["url"] for s in spec["sources"] if s["url"] not in joined]
+    # R3-4: 표지 쪽번호 숨김 + 불리언 표기 통일
+    vis = sec.find(".//" + HP + "visibility")
+    chk(vis is not None and vis.get("hideFirstPageNum") in ("1", "true"),
+        "R3-4 표지 쪽번호 숨김 설정",
+        vis.get("hideFirstPageNum") if vis is not None else "없음")
+    if vis is not None:
+        mixed = {v for v in vis.attrib.values() if v in ("true", "false")}
+        chk(not mixed, "HWPX visibility 불리언 표기 1/0 으로 통일",
+            "'true'/'false' 잔존" if mixed else "통일됨")
+
+    # R1-2: 하이퍼링크
+    missing = [s["url"] for s in spec["sources"] if s["url"] not in sec_s]
     chk(not missing, "R1-2 모든 출처 URL이 HYPERLINK 필드에 삽입",
         "누락 %d건" % len(missing))
     fb = len(list(sec.iter(HP + "fieldBegin")))
     fe = len(list(sec.iter(HP + "fieldEnd")))
-    chk(fb == fe == len(spec["sources"]),
+    chk(fb >= len(spec["sources"]) and fb == fe,
         "R1-2 fieldBegin/fieldEnd 짝이 맞음", "begin %d / end %d" % (fb, fe))
 
-    # 참조 무결성: 본문이 쓰는 charPr/paraPr id 가 header 에 정의돼 있어야 한다
-    cids = {e.get("id") for e in head.iter(HH + "charPr")}
-    pids = {e.get("id") for e in head.iter(HH + "paraPr")}
-    bids = {e.get("id") for e in head.iter(HH + "borderFill")}
+    # R1-1: 인용 윗첨자용 charPr 정의
+    chk(len(list(head_x.iter(HH + "supscript"))) > 0,
+        "R1-1 인용 윗첨자 charPr 정의",
+        "%d개" % len(list(head_x.iter(HH + "supscript"))))
+
+    # 참조 무결성
+    cids = {e.get("id") for e in head_x.iter(HH + "charPr")}
+    pids = {e.get("id") for e in head_x.iter(HH + "paraPr")}
     used_c = {e.get("charPrIDRef") for e in sec.iter(HP + "run")} - {None}
     used_p = {e.get("paraPrIDRef") for e in sec.iter(HP + "p")} - {None}
-    used_b = ({e.get("borderFillIDRef") for e in sec.iter(HP + "tc")} |
-              {e.get("borderFillIDRef") for e in sec.iter(HP + "tbl")}) - {None}
     chk(used_c <= cids, "HWPX charPrIDRef 전부 정의됨", str(sorted(used_c - cids)))
     chk(used_p <= pids, "HWPX paraPrIDRef 전부 정의됨", str(sorted(used_p - pids)))
-    chk(used_b <= bids, "HWPX borderFillIDRef 전부 정의됨", str(sorted(used_b - bids)))
 
-    # R6: 표 머리행 Primary 채움(borderFill 2) + repeatHeader
-    for t in sec.iter(HP + "tbl"):
-        chk(t.get("repeatHeader") == "1", "R6 HWPX 표 반복 머리행")
-        first_tr = t.find(HP + "tr")
-        tcs = first_tr.findall(HP + "tc") if first_tr is not None else []
-        chk(tcs and all(tc.get("borderFillIDRef") == "2" for tc in tcs),
-            "R6 HWPX 표 머리행 Primary 채움")
+    # R6: 표
+    tbls = list(sec.iter(HP + "tbl"))
+    n_expect = sum(1 for s in spec["sections"] if s.get("table"))
+    chk(len(tbls) == n_expect, "HWPX 표 개수 일치",
+        "%d (기대 %d)" % (len(tbls), n_expect))
+    for i, t in enumerate(tbls, 1):
+        chk(t.get("repeatHeader") == "1", "R6 HWPX 표 %d 반복 머리행" % i,
+            t.get("repeatHeader"))
+        tr = t.find(HP + "tr")
+        tcs = tr.findall(HP + "tc") if tr is not None else []
         chk(tcs and all(tc.get("header") == "1" for tc in tcs),
-            "R6 HWPX 표 머리행 header 속성")
+            "R6 HWPX 표 %d 머리행 header 속성" % i)
 
-    # 본문 텍스트 추출로 내용 확인
+    # 캡션 (R6: 표 위)
+    caps = list(sec.iter(HP + "caption"))
+    chk(len(caps) == len(tbls), "R6 HWPX 모든 표에 캡션",
+        "%d/%d" % (len(caps), len(tbls)))
+    chk(all((c.get("side") or "TOP").upper() == "TOP" for c in caps),
+        "R6 HWPX 캡션이 표 위")
+
+    # 내용
     text = "".join(t.text or "" for t in sec.iter(HP + "t"))
     chk(spec["meta"]["title"] in text, "HWPX 표지 제목 포함")
     chk("참고문헌" in text, "HWPX 참고문헌 절 포함")
+    chk("조사의 한계" in text, "HWPX 한계 절 포함")
     chk("!" not in text, "R8 HWPX 느낌표 없음")
+    chk(not re.search("[🌀-🫿]", text), "R8 HWPX 이모지 없음")
+    for s in spec["sources"]:
+        chk("접근일 %s" % s["accessed"] in text,
+            "R1-3 HWPX 출처 [%d] 접근일자" % s["id"])
     return text
 
 

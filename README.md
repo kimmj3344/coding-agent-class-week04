@@ -37,6 +37,9 @@ python -m pip install python-docx python-pptx python-hwpx lxml
 
 cd scripts
 python build_all.py ../examples/ai-coding-agents-2026.json ../output/report
+
+# 한 형식만 필요하면
+python build_all.py ../examples/ai-coding-agents-2026.json ../output/report --only docx
 ```
 
 출력:
@@ -108,7 +111,7 @@ JetBrains·Stack Overflow 설문과 Veracode·Salt Security·OWASP 자료를 근
 | `scripts/build_pptx.py` | PowerPoint 생성 |
 | `scripts/build_hwpx.py` | 한글 생성 (OWPML 패키지 직접 조립) |
 | `scripts/verify_output.py` | 산출물 검증 |
-| `scripts/build_all.py` | 일괄 실행 |
+| `scripts/build_all.py` | 생성 + 검증 일괄 실행 (`--only` 로 형식 선택) |
 
 ## 규칙을 바꾸려면
 

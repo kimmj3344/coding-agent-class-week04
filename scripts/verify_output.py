@@ -424,26 +424,7 @@ def verify_hwpx(path, spec):
 
 
 # ---------------- main ----------------
-if __name__ == "__main__":
-    spec_path, docx_p, pptx_p, hwpx_p = sys.argv[1:5]
-    with open(spec_path, encoding="utf-8") as f:
-        spec = json.load(f)
-
-    print("=" * 66)
-    print("DOCX 검증:", docx_p)
-    print("=" * 66)
-    dtext = verify_docx(docx_p, spec)
-
-    print("\n" + "=" * 66)
-    print("PPTX 검증:", pptx_p)
-    print("=" * 66)
-    verify_pptx(pptx_p, spec)
-
-    print("\n" + "=" * 66)
-    print("HWPX 검증:", hwpx_p)
-    print("=" * 66)
-    verify_hwpx(hwpx_p, spec)
-
+def _report():
     for label, detail in ok:
         print("  통과  %s%s" % (label, ("  (%s)" % detail) if detail else ""))
     if bad:
@@ -451,4 +432,36 @@ if __name__ == "__main__":
         for label, detail in bad:
             print("  실패  %s%s" % (label, ("  (%s)" % detail) if detail else ""))
     print("\n결과: 통과 %d / 실패 %d" % (len(ok), len(bad)))
-    sys.exit(1 if bad else 0)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    spec_path = args[0]
+    with open(spec_path, encoding="utf-8") as f:
+        spec = json.load(f)
+
+    paths = {}
+    if len(args) == 4 and not args[1].startswith("--"):
+        paths = {"docx": args[1], "pptx": args[2], "hwpx": args[3]}   # 기존 호출 방식
+    else:
+        i = 1
+        while i < len(args) - 1:
+            if args[i] in ("--docx", "--pptx", "--hwpx"):
+                paths[args[i][2:]] = args[i + 1]
+                i += 2
+            else:
+                i += 1
+
+    for fmt, fn in (("docx", verify_docx), ("pptx", verify_pptx), ("hwpx", verify_hwpx)):
+        if fmt in paths:
+            print("=" * 66)
+            print("%s 검증: %s" % (fmt.upper(), paths[fmt]))
+            print("=" * 66)
+            fn(paths[fmt], spec)
+
+    if not paths:
+        print("검증할 파일이 없다. 사용: verify_output.py spec.json "
+              "[--docx out.docx] [--pptx out.pptx] [--hwpx out.hwpx]")
+        sys.exit(2)
+    sys.exit(_report())

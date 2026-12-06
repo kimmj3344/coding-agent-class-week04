@@ -104,12 +104,19 @@ python build_all.py ../examples/my-report.json ../output/my-report
 `build_all.py`는 세 형식을 생성한 뒤 `verify_output.py`를 자동 실행한다.
 검증 실패가 있으면 종료 코드 1로 끝난다.
 
+**사용자가 형식을 지정했으면 그 형식만 만든다.** 요청하지 않은 파일을 만들지 말 것.
+
+```bash
+python build_all.py ../examples/my-report.json ../output/my-report --only docx
+python build_all.py ../examples/my-report.json ../output/my-report --only docx,pptx
+```
+
 개별 생성:
 ```bash
 python build_docx.py spec.json out.docx
 python build_pptx.py spec.json out.pptx
 python build_hwpx.py spec.json out.hwpx
-python verify_output.py spec.json out.docx out.pptx out.hwpx
+python verify_output.py spec.json --docx out.docx --pptx out.pptx --hwpx out.hwpx
 ```
 
 ### 4단계. 결과를 확인한다
